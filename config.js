@@ -3,7 +3,7 @@
 // =====================================================================
 
 // Versão do site — aumentar a cada atualização publicada
-export const VERSAO = "v1.2.7 · 02/12/2026";
+export const VERSAO = "v1.2.8 · 02/12/2026";
 
 // 1) Cole aqui a configuração do projeto Firebase
 //    (Consola Firebase > Definições do projeto > As suas apps > Web)
@@ -19,7 +19,8 @@ export const FIREBASE = {
 // 2) E-mails com acesso ao painel (têm de ser iguais aos do firestore.rules)
 export const ADMINS = [
   "cursos@ayrespolesport.com",
-  "ct.posap@gmail.com"
+  "ct.posap@gmail.com",
+  "kummel.paulo@gmail.com"
 ];
 
 // 3) Evento

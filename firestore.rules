@@ -5,7 +5,7 @@ service cloud.firestore {
     // Mesma lista de e-mails do config.js (ADMINS)
     function isAdmin() {
       return request.auth != null &&
-             request.auth.token.email in ['cursos@ayrespolesport.com', 'ct.posap@gmail.com'];
+             request.auth.token.email in ['cursos@ayrespolesport.com', 'ct.posap@gmail.com', 'kummel.paulo@gmail.com'];
     }
     function expirou(d) { return d.estado == 'reservado' && d.expira < request.time; }
 

@@ -9,7 +9,7 @@ import tls from "node:tls";
 
 const FIREBASE_API_KEY_PADRAO = "AIzaSyCcqoL0jbcjpC9ZTGnLGNFSv9V9EOh6WqQ";   // chave pública da app web
 const FIREBASE_PROJECT_PADRAO = "ayres-bilhetes";
-const ADMINS_PADRAO = "cursos@ayrespolesport.com,ct.posap@gmail.com";
+const ADMINS_PADRAO = "cursos@ayrespolesport.com,ct.posap@gmail.com,kummel.paulo@gmail.com";
 
 const resp = (status, obj) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
 const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
