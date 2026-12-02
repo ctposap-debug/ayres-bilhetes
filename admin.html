@@ -153,7 +153,7 @@ import { db, auth, collection, doc, onSnapshot, runTransaction, serverTimestamp,
   query, where, orderBy, Timestamp } from "./fb.js";
 import { signInWithEmailAndPassword, onAuthStateChanged, signOut, sendPasswordResetEmail, GoogleAuthProvider, signInWithPopup }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { ADMINS, EVENTO, TOTAL_MESAS, LUGARES_POR_MESA, idLugar, euro, descreverLugares, precoDosLugares, mesaDe, lugarDe, VERSAO }
+import { ADMINS, EVENTO, TOTAL_MESAS, LUGARES_POR_MESA, idLugar, euro, descreverLugares, precoDosLugares, mesaDe, lugarDe, VERSAO, MINUTOS_RESERVA }
   from "./config.js";
 import { desenharMapa, estadoEfetivo, CSS_MAPA } from "./mapa.js";
 import { desenharBilhete } from "./bilhete-arte.js";
@@ -248,15 +248,19 @@ function renderLista() {
       <div>${descreverLugares(p.lugares)} · <b>${euro(certo)}</b>${p.total !== certo ? ` <span class="erro" style="padding:1px 6px">valor indicado ${euro(p.total)}</span>` : ""}</div>
       <div class="nota">${esc(p.telefone)} · ${esc(p.email)} · ${fmtData(p.criado)}${p.origem === "local" ? " · venda no local" : ""}${p.checkin ? " · ✅ entrou" : ""}</div>
       ${p.nota ? `<div class="nota">📝 ${esc(p.nota)}</div>` : ""}
+      ${est === "pendente" || est === "expirado" ? situacaoHtml(p) : ""}
       <div class="acoes"></div>`;
     const ac = d.querySelector(".acoes");
     const bt = (txt, cls, fn) => { const b = document.createElement("button"); b.className = "btn peq " + cls; b.textContent = txt; b.onclick = fn; ac.appendChild(b); return b; };
     if (est === "pendente" || est === "expirado") {
       bt("Confirmar pagamento", "", () => confirmar(p));
+      bt(est === "expirado" ? "Renovar reserva (+24 h)" : "Prolongar (+24 h)", "sec", () => renovar(p));
+      bt("Mudar lugares", "sec", () => irMudar(p));
       bt("Cancelar", "sec", () => cancelar(p));
     }
     if (est === "pago") {
       bt("Reenviar e-mail", "sec", () => enviarEmail(p).then(r => alert(r)));
+      bt("Mudar lugares", "sec", () => irMudar(p));
       const a = document.createElement("a"); a.className = "btn peq verde"; a.target = "_blank"; a.textContent = "WhatsApp";
       a.href = zapBilhete(p); ac.appendChild(a);
       bt("Cancelar", "sec", () => cancelar(p));
@@ -282,7 +286,7 @@ async function confirmar(p) {
       const snaps = await Promise.all(refs.map(r => tx.get(r)));
       const perdidos = snaps.filter(s => s.data()?.pedido !== p.id && estadoEfetivo(s.data()) !== "livre");
       if (perdidos.length) throw new Error("Os lugares " + perdidos.map(s => `mesa ${mesaDe(s.id)}/${lugarDe(s.id)}`).join(", ") +
-        " já foram reservados por outra pessoa. Combine outra mesa com o cliente ou devolva o valor.");
+        " já foram reservados por outra pessoa. Use \"Mudar lugares\" para pôr este cliente noutras cadeiras livres e depois confirme.");
       refs.forEach(r => tx.update(r, { estado: "pago", pedido: p.id, expira: deleteField() }));
       tx.update(doc(db, "pedidos", p.id), { estado: "pago", pagoEm: serverTimestamp(), expira: deleteField() });
       tx.update(doc(db, "bilhetes", p.bilhete), { estado: "pago", expira: deleteField() });
@@ -313,6 +317,80 @@ async function enviarEmail(p) {
   } catch { return "E-mail não enviado. Use o WhatsApp."; }
 }
 
+// situação atual dos lugares de uma reserva pendente/expirada
+function situacao(p) {
+  const porPed = Object.fromEntries(pedidos.map(x => [x.id, x]));
+  const livres = [], meus = [], outros = [];
+  p.lugares.forEach(id => {
+    const d = lugares[id], e = estadoEfetivo(d);
+    if (d?.pedido === p.id && e !== "livre") meus.push(id);
+    else if (e === "livre") livres.push(id);
+    else outros.push({ id, por: porPed[d?.pedido] });
+  });
+  return { livres, meus, outros };
+}
+function situacaoHtml(p) {
+  const { livres, outros } = situacao(p);
+  if (outros.length) return `<div class="erro" style="margin-top:6px">⚠️ Lugar ocupado por outra reserva: ` +
+    outros.map(o => `mesa ${mesaDe(o.id)} cad. ${lugarDe(o.id)} → ${esc(o.por?.nome || "?")} (${o.por?.codigo || "?"}, ${o.por ? estadoPed(o.por) : "?"})`).join("; ") +
+    `. Use "Mudar lugares".</div>`;
+  if (livres.length) return `<div class="aviso" style="margin-top:6px">Os lugares ficaram livres no mapa, mas ninguém os pegou. Pode renovar ou confirmar.</div>`;
+  return "";
+}
+
+// devolve os lugares à reserva por mais 24 h (para quem ainda vai pagar)
+async function renovar(p) {
+  try {
+    const expira = Timestamp.fromMillis(Date.now() + MINUTOS_RESERVA * 60000);
+    await runTransaction(db, async tx => {
+      const refs = p.lugares.map(id => doc(db, "lugares", id));
+      const snaps = await Promise.all(refs.map(r => tx.get(r)));
+      const perdidos = snaps.filter(s => s.data()?.pedido !== p.id && estadoEfetivo(s.data()) !== "livre");
+      if (perdidos.length) throw new Error("Os lugares " + perdidos.map(s => `mesa ${mesaDe(s.id)}/${lugarDe(s.id)}`).join(", ") +
+        " já são de outra pessoa. Use \"Mudar lugares\".");
+      refs.forEach(r => tx.update(r, { estado: "reservado", pedido: p.id, expira }));
+      tx.update(doc(db, "pedidos", p.id), { estado: "pendente", expira });
+      tx.update(doc(db, "bilhetes", p.bilhete), { estado: "pendente", expira });
+    });
+    alert(`Reserva ${p.codigo} de ${p.nome} renovada por mais 24 h.`);
+  } catch (e) { alert(e.message || "Erro ao renovar."); }
+}
+
+// mudar uma reserva (pendente, expirada ou paga) para outras cadeiras livres
+let pedMudar = null;
+function irMudar(p) {
+  pedMudar = p;
+  document.querySelector('.abas button[data-aba="aMapa"]').click();
+  mesaSel = null; renderMapa();
+  $("aMapa").scrollIntoView({ behavior: "smooth" });
+}
+async function mudarLugares() {
+  const p = pedMudar, ids = [...document.querySelectorAll(".ckLugar:checked")].map(c => c.value).sort();
+  if (!p) return;
+  if (!ids.length) return alert("Marque as cadeiras livres para onde a reserva vai.");
+  const novo = precoDosLugares(ids), antigo = precoDosLugares(p.lugares);
+  let msg = `Mudar ${p.nome} (${p.codigo}) de ${descreverLugares(p.lugares)} para ${descreverLugares(ids)}?`;
+  if (novo !== antigo) msg += `\n\nAtenção: o valor muda de ${euro(antigo)} para ${euro(novo)}.`;
+  if (!confirm(msg)) return;
+  const pago = p.estado === "pago";
+  const expira = Timestamp.fromMillis(Date.now() + MINUTOS_RESERVA * 60000);
+  try {
+    await runTransaction(db, async tx => {
+      const velhos = p.lugares.filter(id => !ids.includes(id)).map(id => doc(db, "lugares", id));
+      const novos = ids.map(id => doc(db, "lugares", id));
+      const sv = await Promise.all(velhos.map(r => tx.get(r)));
+      const sn = await Promise.all(novos.map(r => tx.get(r)));
+      if (sn.some(s => s.data()?.pedido !== p.id && estadoEfetivo(s.data()) !== "livre")) throw new Error("Uma das cadeiras acabou de ser ocupada.");
+      sv.forEach((s, i) => { if (s.data()?.pedido === p.id) tx.update(velhos[i], { estado: "livre", pedido: deleteField(), expira: deleteField() }); });
+      novos.forEach(r => tx.update(r, pago ? { estado: "pago", pedido: p.id, expira: deleteField() } : { estado: "reservado", pedido: p.id, expira }));
+      tx.update(doc(db, "pedidos", p.id), pago ? { lugares: ids, total: novo } : { lugares: ids, total: novo, estado: "pendente", expira });
+      tx.update(doc(db, "bilhetes", p.bilhete), pago ? { lugares: ids, total: novo } : { lugares: ids, total: novo, estado: "pendente", expira });
+    });
+    pedMudar = null; renderMapa();
+    alert(`Feito: ${p.nome} agora está em ${descreverLugares(ids)}.` + (pago ? " Reenvie o bilhete (Reservas → Pagos → Reenviar e-mail / WhatsApp)." : " Já pode confirmar o pagamento."));
+  } catch (e) { alert(e.message || "Erro ao mudar lugares."); }
+}
+
 async function cancelar(p) {
   if (!confirm(`Cancelar a reserva ${p.codigo} de ${p.nome} e libertar os lugares?`)) return;
   try {
@@ -331,7 +409,9 @@ let mesaSel = null;
 function renderMapa() {
   const st = {}; for (const id in lugares) st[id] = estadoEfetivo(lugares[id]);
   desenharMapa($("mapa"), { estados: st, destaque: mesaSel, onMesa: m => { mesaSel = m; renderMapa(); } });
-  if (!mesaSel) { $("detMesa").innerHTML = ""; return; }
+  const faixa = pedMudar ? `<div class="aviso" style="margin:8px 0">A mudar lugares de <b>${esc(pedMudar.nome)}</b> (${pedMudar.codigo}) — hoje em ${descreverLugares(pedMudar.lugares)}.
+    Toque numa mesa, marque as cadeiras livres e carregue em "Mudar para estes lugares". <a href="#" id="lkSairMudar">Desistir</a></div>` : "";
+  if (!mesaSel) { $("detMesa").innerHTML = faixa; if (pedMudar) $("lkSairMudar").onclick = e => { e.preventDefault(); pedMudar = null; renderMapa(); }; return; }
   const porPed = Object.fromEntries(pedidos.map(p => [p.id, p]));
   let html = `<div class="card"><h3 style="margin-top:0">Mesa ${mesaSel}</h3>`;
   for (let l = 1; l <= LUGARES_POR_MESA; l++) {
@@ -340,11 +420,13 @@ function renderMapa() {
       Cadeira ${l} — <span class="tag ${s === "livre" ? "" : s === "pago" ? "pago" : "pendente"}">${s}</span>
       ${s !== "livre" && p ? `<span>${esc(p.nome)} <span class="nota">(${p.codigo})</span></span>` : ""}</div>`;
   }
-  html += `<div id="vendaLocal" style="margin-top:10px"><p class="nota">Venda no local (pagamento já recebido): marque as cadeiras livres.</p>
+  if (pedMudar) html += `<button class="btn" id="btMudar" style="margin-top:10px">Mudar ${esc(pedMudar.nome.split(" ")[0])} para estes lugares</button></div>`;
+  else html += `<div id="vendaLocal" style="margin-top:10px"><p class="nota">Venda no local (pagamento já recebido): marque as cadeiras livres.</p>
     <label>Nome</label><input id="vlNome"><label>Telemóvel (opcional)</label><input id="vlTel" type="tel">
     <button class="btn" id="btVL" style="margin-top:10px">Registar venda paga</button></div></div>`;
-  $("detMesa").innerHTML = html;
-  $("btVL").onclick = vendaLocal;
+  $("detMesa").innerHTML = faixa + html;
+  if (pedMudar) { $("btMudar").onclick = mudarLugares; $("lkSairMudar").onclick = e => { e.preventDefault(); pedMudar = null; renderMapa(); }; }
+  else $("btVL").onclick = vendaLocal;
 }
 
 async function vendaLocal() {
